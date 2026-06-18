@@ -1,7 +1,9 @@
 name: Run Script
 
 on:
-  workflow_dispatch:   # você pode trocar por push ou schedule
+  workflow_dispatch:    # você pode trocar por push ou schedule
+  schedule:
+    - cron: '0 23 * * 1-5'  # roda de segunda a sexta às 20:00 no horário de Brasília (UTC-3)
 
 jobs:
   run-job:

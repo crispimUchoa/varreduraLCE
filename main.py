@@ -70,13 +70,14 @@ ontem = inicio - timedelta(days=1)
 print('\nPontos:')
 
 def main(bucketId):
-    records = db.collection_group('clockRecords').where("in", ">=", inicio).where("out", "<", fim).stream()
+    records = db.collection_group('clockRecords').where("in", ">=", inicio).where("out", "<", fim).get()
 
 
     for doc in records:
         ref = doc.reference
         userRef = ref.parent.parent
         result = 0
+
         try:
             record = doc.to_dict()
             if(not record.get('out') or not record.get('outPic')):
@@ -92,12 +93,17 @@ def main(bucketId):
                 print(userRef.id, 'Ponto incompleto')
                 continue
 
+            print(f"--> [1/4] Baixando fotos do Appwrite para o usuário {userRef.id}...")
             inPic = getImageFromAppWrite(bucketId, record['inPic'])
             outPic = getImageFromAppWrite(bucketId, record['outPic'])
+            print("--> [2/4] Fotos baixadas com sucesso. Iniciando o primeiro compare()...")
     
             isSamePerson = compare(inPic, outPic)
 
-            print('Comparando...')
+            print('--> [3/4] Primeiro compare finalizado. Rodando checagem secundária se necessário...')
+            if(not isSamePerson and not compare2(inPic, outPic)):
+                 print('Comparando...')
+
             if(not isSamePerson and not compare2(inPic, outPic)):
                 ref.update({
                     'verified': True,
@@ -105,14 +111,16 @@ def main(bucketId):
                     'reason': 'Pontos divergentes'
                 })
                 print(userRef.id, 'Pontos divergentes')
-
                 continue
             
             userId = userRef.id
             userId = 'id_' + userId.replace("@", "")
+            
+            print(f"--> [4/4] Baixando foto oficial do usuário ({userId})...")
             userPic = getImageFromAppWrite(bucketId, userId)
+            
+            print("--> Iniciando comparação final com a foto oficial...")
             isSameUser = compare(inPic, userPic)
-
             if(not isSameUser and not compare2(inPic, userPic) and not compare2(outPic, userPic)):
                 ref.update({
                     'verified': True,
@@ -120,7 +128,6 @@ def main(bucketId):
                     'reason': 'Invalidado por faceID'
                 })
                 print(userRef.id, 'Invalidado por faceID')
-
                 continue
             
             ref.update({
