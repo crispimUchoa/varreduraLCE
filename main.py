@@ -22,9 +22,12 @@ from faceId import compare, compare2
 
 # Configurando Appwrite
 appwriteClient = Client()
-appwriteClient.set_endpoint(os.environ['APPWRITE_END_POINT'])
-appwriteClient.set_project(os.environ.get('APPWRITE_PROJECT_ID'))
-appwriteClient.set_key(os.environ.get('APPWRITE_API_KEY'))
+appwrite_end_point = os.environ['APPWRITE_END_POINT']
+appwrite_project_id = os.environ.get('APPWRITE_PROJECT_ID')
+appwrite_api_key = os.environ.get('APPWRITE_API_KEY')
+appwriteClient.set_endpoint(appwrite_end_point)
+appwriteClient.set_project(appwrite_project_id)
+appwriteClient.set_key(appwrite_api_key)
 
 storage = Storage(appwriteClient)
 bucketId = os.environ.get('APPWRITE_BUCKET_ID')
@@ -43,10 +46,20 @@ def getImageFromAppWrite(bucketId, picId, tipo="desconhecido"):
         raise ValueError(f"[{tipo}] ID vazio ou inválido: {repr(picId)}")
 
     try:
-        img1 = storage.get_file_download(bucketId, picId)
-        img1 = np.frombuffer(img1, np.uint8)
-        img1 = cv2.imdecode(img1, cv2.IMREAD_COLOR)
-        return img1
+        raw_bytes = storage.get_file_download(bucketId, picId)
+        if not raw_bytes:
+            raise ValueError(f"[{tipo}] Arquivo '{picId}' está vazio (0 bytes) no Appwrite.")
+
+        img_arr = np.frombuffer(raw_bytes, np.uint8)
+        img = cv2.imdecode(img_arr, cv2.IMREAD_COLOR)
+
+        if img is None:
+            raise ValueError(
+                f"[{tipo}] OpenCV não conseguiu decodificar '{picId}' "
+                f"(tamanho: {len(raw_bytes)} bytes — possível arquivo HEIC ou corrompido)."
+            )
+
+        return img
     except AppwriteException as e:
         print(f"   ⏭️ Ignorando [{tipo}] não encontrado no bucket atual ('{picId}'): {e.message}")
         raise
@@ -77,8 +90,9 @@ def main(bucketId):
             .get()
         )
 
-    ignorados = 0
     validados = 0
+    invalidados = 0
+    ignorados = 0
 
     for doc in records:
         ref = doc.reference
@@ -95,6 +109,7 @@ def main(bucketId):
                 })
                 if MODO != "historico":
                     userRef.update({'atLab': False})
+                invalidados += 1
                 print(userRef.id, 'Ponto incompleto')
                 continue
 
@@ -112,6 +127,7 @@ def main(bucketId):
                     'isValid': False,
                     'reason': 'Pontos divergentes'
                 })
+                invalidados += 1
                 print(userRef.id, 'Pontos divergentes')
                 continue
 
@@ -128,6 +144,7 @@ def main(bucketId):
                     'isValid': False,
                     'reason': 'Invalidado por faceID'
                 })
+                invalidados += 1
                 print(userRef.id, 'Invalidado por faceID')
                 continue
 
@@ -139,19 +156,28 @@ def main(bucketId):
             print(userId, 'Validado com sucesso')
 
         except AppwriteException:
-            # Marca como verificado sem alterar isValid para tirar da fila do modo histórico
+            # Foto não existe no bucket novo: tira da fila sem alterar isValid
             ref.update({
                 'verified': True,
                 'reason': 'Ignorado (bucket antigo)'
             })
             ignorados += 1
+        except ValueError as e:
+            # Arquivo corrompido, vazio ou em formato não suportado pelo OpenCV
+            print(f'⚠️ Imagem inválida para {userRef.id}: {e}')
+            ref.update({
+                'verified': True,
+                'isValid': False,
+                'reason': 'Foto inválida ou corrompida'
+            })
+            invalidados += 1
         except Exception as e:
-            print(f'Erro ao tentar varrer fotos de {userRef.id}: {e}')
+            print(f'Erro inesperado ao tentar varrer fotos de {userRef.id}: {e}')
             print(userRef.path)
         finally:
             print(f'Fotos de {userRef.id} vasculhadas...\n')
 
-    print(f"✅ Resumo da rodada: {validados} validados | {ignorados} ignorados (bucket antigo).")
+    print(f"✅ Resumo da rodada: {validados} validados | {invalidados} invalidados | {ignorados} ignorados (bucket antigo).")
 
 
 if __name__ == "__main__":
