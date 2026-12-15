@@ -20,14 +20,11 @@ os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 
 from faceId import compare, compare2
 
-# Configurando appwrite
+# Configurando Appwrite
 appwriteClient = Client()
-appwrite_end_point = os.environ['APPWRITE_END_POINT']
-appwrite_project_id = os.environ.get('APPWRITE_PROJECT_ID')
-appwrite_api_key = os.environ.get('APPWRITE_API_KEY')
-appwriteClient.set_endpoint(appwrite_end_point)
-appwriteClient.set_project(appwrite_project_id)
-appwriteClient.set_key(appwrite_api_key)
+appwriteClient.set_endpoint(os.environ['APPWRITE_END_POINT'])
+appwriteClient.set_project(os.environ.get('APPWRITE_PROJECT_ID'))
+appwriteClient.set_key(os.environ.get('APPWRITE_API_KEY'))
 
 storage = Storage(appwriteClient)
 bucketId = os.environ.get('APPWRITE_BUCKET_ID')
@@ -35,8 +32,7 @@ print("✅ Conectado ao Appwrite.")
 
 # Configuração inicial do Firebase
 firebase_credentials = os.environ.get('FIREBASE_CREDENTIALS')
-cred_dict = json.loads(firebase_credentials)
-cred = credentials.Certificate(cred_dict)
+cred = credentials.Certificate(json.loads(firebase_credentials))
 firebase_admin.initialize_app(cred)
 db = firestore.client()
 print("✅ Conectado ao Firebase.")
@@ -52,7 +48,7 @@ def getImageFromAppWrite(bucketId, picId, tipo="desconhecido"):
         img1 = cv2.imdecode(img1, cv2.IMREAD_COLOR)
         return img1
     except AppwriteException as e:
-        print(f"   ❌ APPWRITE 404 [{tipo}] -> ID buscado: '{picId}' | Erro: {e.message}")
+        print(f"   ⏭️ Ignorando [{tipo}] não encontrado no bucket atual ('{picId}'): {e.message}")
         raise
 
 
@@ -61,16 +57,17 @@ inicio = hoje.astimezone(ZoneInfo("UTC"))
 fim = inicio + timedelta(days=1)
 
 MODO = os.environ.get("MODO_VARREDURA", "diario").lower()
-LIMITE = int(os.environ.get("LIMITE_LOTE", "100"))
+LIMITE = int(os.environ.get("LIMITE_LOTE", "200"))
 
 print('\nPontos:')
 
 
 def main(bucketId):
     if MODO == "historico":
-        print(f"🔎 Modo HISTÓRICO (lote de {LIMITE} registros não verificados)...")
         todos = db.collection_group('clockRecords').where(filter=FieldFilter("in", "<", inicio)).get()
-        records = [doc for doc in todos if not doc.to_dict().get("verified", False)][:LIMITE]
+        pendentes = [doc for doc in todos if not doc.to_dict().get("verified", False)]
+        print(f"🔎 Modo HISTÓRICO: {len(pendentes)} pendentes no total | Processando até {LIMITE} nesta rodada...")
+        records = pendentes[:LIMITE]
     else:
         print("🔎 Modo DIÁRIO...")
         records = (
@@ -79,6 +76,9 @@ def main(bucketId):
             .where(filter=FieldFilter("out", "<", fim))
             .get()
         )
+
+    ignorados = 0
+    validados = 0
 
     for doc in records:
         ref = doc.reference
@@ -98,7 +98,7 @@ def main(bucketId):
                 print(userRef.id, 'Ponto incompleto')
                 continue
 
-            print(f"--> [1/4] Baixando fotos do Appwrite para o usuário {userRef.id} (doc: {doc.id})...")
+            print(f"--> [1/4] Baixando fotos do Appwrite para {userRef.id} (doc: {doc.id})...")
             inPic = getImageFromAppWrite(bucketId, record.get('inPic'), tipo="inPic")
             outPic = getImageFromAppWrite(bucketId, record.get('outPic'), tipo="outPic")
             print("--> [2/4] Fotos baixadas com sucesso. Iniciando o primeiro compare()...")
@@ -115,8 +115,7 @@ def main(bucketId):
                 print(userRef.id, 'Pontos divergentes')
                 continue
 
-            userId = userRef.id
-            userId = 'id_' + userId.replace("@", "")
+            userId = 'id_' + userRef.id.replace("@", "")
 
             print(f"--> [4/4] Baixando foto oficial do usuário ({userId})...")
             userPic = getImageFromAppWrite(bucketId, userId, tipo="userId")
@@ -136,22 +135,23 @@ def main(bucketId):
                 'verified': True,
                 'isValid': True
             })
+            validados += 1
             print(userId, 'Validado com sucesso')
 
         except AppwriteException:
-            # O detalhe exato (inPic, outPic ou userId) já foi impresso em getImageFromAppWrite.
-            # Descomente o bloco abaixo se quiser marcar como processado para não travar a fila histórica:
-            # ref.update({
-            #     'verified': True,
-            #     'isValid': False,
-            #     'reason': 'Foto ausente no servidor'
-            # })
-            pass
+            # Marca como verificado sem alterar isValid para tirar da fila do modo histórico
+            ref.update({
+                'verified': True,
+                'reason': 'Ignorado (bucket antigo)'
+            })
+            ignorados += 1
         except Exception as e:
             print(f'Erro ao tentar varrer fotos de {userRef.id}: {e}')
             print(userRef.path)
         finally:
             print(f'Fotos de {userRef.id} vasculhadas...\n')
+
+    print(f"✅ Resumo da rodada: {validados} validados | {ignorados} ignorados (bucket antigo).")
 
 
 if __name__ == "__main__":
